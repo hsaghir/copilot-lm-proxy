@@ -14,6 +14,121 @@ function getPort(): number {
 type ProxyState = 'running' | 'standby' | 'stopped' | 'error';
 let currentState: ProxyState = 'stopped';
 
+type OpenAIMessage = {
+    role: string;
+    content?: string | null;
+    tool_call_id?: string;
+    tool_calls?: Array<{
+        id: string;
+        function: { name: string; arguments: string };
+    }>;
+};
+
+function languageModelTools(rawTools: unknown): vscode.LanguageModelChatTool[] {
+    if (rawTools === undefined) {
+        return [];
+    }
+    if (!Array.isArray(rawTools)) {
+        throw new Error('"tools" must be an array');
+    }
+    return rawTools.map((rawTool) => {
+        const tool = rawTool as {
+            type?: unknown;
+            function?: { name?: unknown; description?: unknown; parameters?: unknown };
+        };
+        if (
+            tool.type !== 'function'
+            || typeof tool.function?.name !== 'string'
+            || typeof tool.function.description !== 'string'
+            || typeof tool.function.parameters !== 'object'
+            || tool.function.parameters === null
+        ) {
+            throw new Error('OpenAI tool definition is invalid');
+        }
+        return {
+            name: tool.function.name,
+            description: tool.function.description,
+            inputSchema: tool.function.parameters,
+        };
+    });
+}
+
+function languageModelMessages(rawMessages: unknown): vscode.LanguageModelChatMessage[] {
+    if (!Array.isArray(rawMessages)) {
+        throw new Error('"messages" is required and must be an array');
+    }
+    return rawMessages.map((rawMessage) => {
+        const message = rawMessage as OpenAIMessage;
+        const content = message.content ?? '';
+        if (typeof content !== 'string') {
+            throw new Error('message content must be text or null');
+        }
+        if (message.role === 'user') {
+            return vscode.LanguageModelChatMessage.User(content);
+        }
+        if (message.role === 'system') {
+            return vscode.LanguageModelChatMessage.User(`[System] ${content}`);
+        }
+        if (message.role === 'assistant') {
+            const parts: Array<vscode.LanguageModelTextPart | vscode.LanguageModelToolCallPart> = [];
+            if (content) {
+                parts.push(new vscode.LanguageModelTextPart(content));
+            }
+            for (const toolCall of message.tool_calls ?? []) {
+                if (
+                    typeof toolCall.id !== 'string'
+                    || typeof toolCall.function?.name !== 'string'
+                    || typeof toolCall.function.arguments !== 'string'
+                ) {
+                    throw new Error('assistant tool call is invalid');
+                }
+                const input = JSON.parse(toolCall.function.arguments);
+                if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+                    throw new Error('assistant tool-call arguments must be an object');
+                }
+                parts.push(
+                    new vscode.LanguageModelToolCallPart(
+                        toolCall.id,
+                        toolCall.function.name,
+                        input,
+                    ),
+                );
+            }
+            return vscode.LanguageModelChatMessage.Assistant(parts);
+        }
+        if (message.role === 'tool') {
+            if (typeof message.tool_call_id !== 'string' || !message.tool_call_id) {
+                throw new Error('tool message requires tool_call_id');
+            }
+            return vscode.LanguageModelChatMessage.User([
+                new vscode.LanguageModelToolResultPart(
+                    message.tool_call_id,
+                    [new vscode.LanguageModelTextPart(content)],
+                ),
+            ]);
+        }
+        throw new Error(`unsupported message role: ${message.role}`);
+    });
+}
+
+function languageModelOptions(
+    tools: vscode.LanguageModelChatTool[],
+    toolChoice: unknown,
+): vscode.LanguageModelChatRequestOptions {
+    if (toolChoice === 'none') {
+        return {};
+    }
+    if (toolChoice !== undefined && toolChoice !== 'auto' && toolChoice !== 'required') {
+        throw new Error('only auto, required, and none tool_choice modes are supported');
+    }
+    return {
+        tools,
+        toolMode: toolChoice === 'required'
+            ? vscode.LanguageModelChatToolMode.Required
+            : vscode.LanguageModelChatToolMode.Auto,
+    };
+}
+
 export function activate(context: vscode.ExtensionContext) {
     console.log('Copilot LM Proxy extension activated');
 
@@ -76,7 +191,7 @@ async function handleDebug(req: http.IncomingMessage, res: http.ServerResponse) 
             const { model } = body ? JSON.parse(body) : {};
             const selector: vscode.LanguageModelChatSelector = model ? { id: model } : {};
             const models = await vscode.lm.selectChatModels(selector);
-            
+
             if (models.length === 0) {
                 res.writeHead(404, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: 'No models found. Is Copilot signed in?' }));
@@ -85,11 +200,11 @@ async function handleDebug(req: http.IncomingMessage, res: http.ServerResponse) 
 
             const msg = vscode.LanguageModelChatMessage.User('Say "test" and nothing else.');
             console.log('Copilot LM Proxy Debug: Attempting sendRequest with model:', models[0]?.id);
-            
+
             const response = await models[0].sendRequest([msg], {});
             console.log('Copilot LM Proxy Debug: sendRequest returned:', typeof response);
             console.log('Copilot LM Proxy Debug: response keys:', Object.keys(response));
-            
+
             let text = '';
             let chunks = 0;
             for await (const part of response.stream) {
@@ -101,7 +216,7 @@ async function handleDebug(req: http.IncomingMessage, res: http.ServerResponse) 
                     console.log(`Copilot LM Proxy Debug: non-text part:`, typeof part, JSON.stringify(part));
                 }
             }
-            
+
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ model: models[0].id, chunks, text, responseKeys: Object.keys(response) }));
         } catch (error: any) {
@@ -139,7 +254,7 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
     req.on('end', async () => {
         try {
             const parsed = JSON.parse(body);
-            const { model, messages, stream } = parsed;
+            const { model, messages, stream, tools: rawTools, tool_choice: toolChoice } = parsed;
 
             if (!messages || !Array.isArray(messages)) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -158,15 +273,9 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
 
             // Prefer 'copilot' vendor, then others
             const selectedModel = models.find(m => m.vendor === 'copilot') || models[0];
-            const vscodeMessages = messages.map((m: { role: string; content: string }) => {
-                if (m.role === 'user') {
-                    return vscode.LanguageModelChatMessage.User(m.content);
-                } else if (m.role === 'assistant') {
-                    return vscode.LanguageModelChatMessage.Assistant(m.content);
-                } else {
-                    return vscode.LanguageModelChatMessage.User(`[System] ${m.content}`);
-                }
-            });
+            const vscodeMessages = languageModelMessages(messages);
+            const vscodeTools = languageModelTools(rawTools);
+            const requestOptions = languageModelOptions(vscodeTools, toolChoice);
 
             console.log(`Copilot LM Proxy: Using model id=${selectedModel.id} family=${selectedModel.family} vendor=${selectedModel.vendor}`);
             console.log(`Copilot LM Proxy: Sending ${vscodeMessages.length} messages, stream=${stream}`);
@@ -185,12 +294,34 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
                     'Connection': 'keep-alive'
                 });
 
-                const response = await selectedModel.sendRequest(vscodeMessages, {}, tokenSource.token);
+                const response = await selectedModel.sendRequest(
+                    vscodeMessages,
+                    requestOptions,
+                    tokenSource.token,
+                );
                 let chunkCount = 0;
+                let toolIndex = 0;
                 for await (const part of response.stream) {
                     if (part instanceof vscode.LanguageModelTextPart) {
                         chunkCount++;
                         const data = JSON.stringify({ choices: [{ delta: { content: part.value } }] });
+                        res.write(`data: ${data}\n\n`);
+                    } else if (part instanceof vscode.LanguageModelToolCallPart) {
+                        const data = JSON.stringify({
+                            choices: [{
+                                delta: {
+                                    tool_calls: [{
+                                        index: toolIndex++,
+                                        id: part.callId,
+                                        type: 'function',
+                                        function: {
+                                            name: part.name,
+                                            arguments: JSON.stringify(part.input),
+                                        },
+                                    }],
+                                },
+                            }],
+                        });
                         res.write(`data: ${data}\n\n`);
                     }
                 }
@@ -204,7 +335,7 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
                 try {
                     response = await selectedModel.sendRequest(
                         vscodeMessages,
-                        {},
+                        requestOptions,
                         tokenSource.token
                     );
                     console.log(`Copilot LM Proxy: sendRequest returned, response type: ${typeof response}, keys: ${Object.keys(response)}`);
@@ -218,11 +349,25 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
                 }
                 let fullResponse = '';
                 let chunkCount = 0;
+                const toolCalls: Array<{
+                    id: string;
+                    type: 'function';
+                    function: { name: string; arguments: string };
+                }> = [];
                 try {
                     for await (const part of response.stream) {
                         if (part instanceof vscode.LanguageModelTextPart) {
                             chunkCount++;
                             fullResponse += part.value;
+                        } else if (part instanceof vscode.LanguageModelToolCallPart) {
+                            toolCalls.push({
+                                id: part.callId,
+                                type: 'function',
+                                function: {
+                                    name: part.name,
+                                    arguments: JSON.stringify(part.input),
+                                },
+                            });
                         }
                     }
                 } catch (iterErr: any) {
@@ -238,8 +383,12 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
                     model: selectedModel.id,
                     choices: [{
                         index: 0,
-                        message: { role: 'assistant', content: fullResponse },
-                        finish_reason: 'stop'
+                        message: {
+                            role: 'assistant',
+                            content: fullResponse || null,
+                            ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+                        },
+                        finish_reason: toolCalls.length ? 'tool_calls' : 'stop'
                     }]
                 }));
                 tokenSource.dispose();
