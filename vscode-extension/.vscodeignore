@@ -2,6 +2,7 @@
 .git/**
 .github/**
 src/**
+test/**
 tsconfig.json
 **/*.map
 **/*.vsix

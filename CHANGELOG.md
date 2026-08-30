@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Streaming Chat Completions chunks now report the concrete VS Code language-model ID
+	selected for the request. OpenAI function definitions, prior tool calls/results, and
+	streamed/non-streamed tool-call responses are translated through the VS Code Language
+	Model API. This lets strict provider gateways verify identity and lets coding clients
+	execute tools instead of receiving text-only approximations.
+
 All notable changes to this project will be documented in this file.
 
 ## [0.2.0] - 2025-03-26
