@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import * as http from 'http';
-import { execSync } from 'child_process';
 
 let server: http.Server | null = null;
 let statusBarItem: vscode.StatusBarItem;
@@ -494,7 +493,7 @@ function updateStatusBar(state: ProxyState) {
             break;
         case 'standby':
             statusBarItem.text = '$(eye) Copilot LM Proxy (standby)';
-            statusBarItem.tooltip = `Another VS Code window is serving on port ${getPort()}. Click to retry.`;
+            statusBarItem.tooltip = `Another process is using port ${getPort()}. This window will retry without terminating it.`;
             statusBarItem.backgroundColor = undefined;
             break;
         case 'stopped':
@@ -541,7 +540,7 @@ function checkExistingProxy(): Promise<boolean> {
 function enterStandby() {
     stopStandby();
     updateStatusBar('standby');
-    console.log('Copilot LM Proxy: Entering standby mode (another instance is serving)');
+    console.log('Copilot LM Proxy: Entering non-destructive standby mode (port is in use)');
 
     standbyTimer = setInterval(async () => {
         const alive = await checkExistingProxy();
@@ -560,53 +559,7 @@ function stopStandby() {
     }
 }
 
-/**
- * Attempt to kill whatever process is holding the given port.
- * Returns true if a process was found and killed.
- */
-function killPortHolder(port: number): boolean {
-    try {
-        const platform = process.platform;
-        let pids: string[] = [];
-
-        if (platform === 'win32') {
-            // netstat -ano | findstr :PORT | findstr LISTENING
-            const out = execSync(
-                `netstat -ano | findstr ":${port}" | findstr LISTENING`,
-                { encoding: 'utf8', timeout: 5000 }
-            );
-            // Last column is PID
-            for (const line of out.trim().split('\n')) {
-                const pid = line.trim().split(/\s+/).pop();
-                if (pid && /^\d+$/.test(pid) && pid !== '0') {
-                    pids.push(pid);
-                }
-            }
-            for (const pid of [...new Set(pids)]) {
-                try {
-                    execSync(`taskkill /F /PID ${pid}`, { timeout: 5000 });
-                    console.log(`Copilot LM Proxy: Killed PID ${pid} on port ${port} (Windows)`);
-                } catch { /* already dead */ }
-            }
-        } else {
-            // macOS / Linux: lsof -ti:PORT
-            const out = execSync(`lsof -ti:${port}`, { encoding: 'utf8', timeout: 5000 });
-            pids = out.trim().split('\n').filter(p => /^\d+$/.test(p));
-            for (const pid of pids) {
-                try {
-                    process.kill(Number(pid), 'SIGKILL');
-                    console.log(`Copilot LM Proxy: Killed PID ${pid} on port ${port}`);
-                } catch { /* already dead */ }
-            }
-        }
-        return pids.length > 0;
-    } catch {
-        // lsof/netstat found nothing — port not actually held
-        return false;
-    }
-}
-
-function startServer(retries = 3) {
+function startServer() {
     if (server) {
         server.close();
         server = null;
@@ -620,40 +573,12 @@ function startServer(retries = 3) {
         console.log(`Copilot LM Proxy listening on port ${getPort()}`);
     });
 
-    server.on('error', async (err: NodeJS.ErrnoException) => {
+    server.on('error', (err: NodeJS.ErrnoException) => {
         server = null;
         if (err.code === 'EADDRINUSE') {
-            // Check if a healthy proxy is already running (another window)
-            const alive = await checkExistingProxy();
-            if (alive) {
-                // Another window is serving — go into standby silently
-                enterStandby();
-                return;
-            }
-
-            // Port is held by a dead/unresponsive process — kill it and retry
-            console.log(`Copilot LM Proxy: Port ${getPort()} blocked by unresponsive process, attempting cleanup...`);
-            const killed = killPortHolder(getPort());
-
-            if (killed && retries > 0) {
-                console.log(`Copilot LM Proxy: Killed blocking process, retrying in 1s...`);
-                updateStatusBar('error');
-                setTimeout(() => startServer(retries - 1), 1000);
-            } else if (retries > 0) {
-                const delay = (4 - retries) * 1000;
-                console.log(`Copilot LM Proxy: Port ${getPort()} still busy, retrying in ${delay}ms (${retries} left)...`);
-                updateStatusBar('error');
-                setTimeout(() => startServer(retries - 1), delay);
-            } else {
-                updateStatusBar('error');
-                vscode.window.showErrorMessage(
-                    `Copilot LM Proxy: Port ${getPort()} is still blocked after cleanup attempts. ` +
-                    `Try reloading VS Code.`,
-                    'Retry'
-                ).then(choice => {
-                    if (choice === 'Retry') { startServer(); }
-                });
-            }
+            // This extension shares its process with Copilot and other extensions.
+            // Never terminate a port owner: it may be another VS Code extension host.
+            enterStandby();
         } else {
             updateStatusBar('error');
             vscode.window.showErrorMessage(`Copilot LM Proxy error: ${err.message}`);

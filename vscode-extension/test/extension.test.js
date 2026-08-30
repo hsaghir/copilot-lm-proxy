@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const Module = require('node:module');
 const test = require('node:test');
 
@@ -103,6 +104,11 @@ async function waitForServer() {
     }
     throw new Error('proxy test server did not start');
 }
+
+test('port contention code cannot terminate another process', () => {
+    const compiled = fs.readFileSync(require.resolve('../out/extension.js'), 'utf8');
+    assert.doesNotMatch(compiled, /child_process|process\.kill|SIGKILL|taskkill \/F|lsof -ti/);
+});
 
 test('streaming response preserves concrete model and tool protocol', async () => {
     extension.activate({ subscriptions: [] });
