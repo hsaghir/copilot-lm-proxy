@@ -246,6 +246,43 @@ function toVSCodeTools(rawTools: unknown): vscode.LanguageModelChatTool[] {
     return tools;
 }
 
+function toVSCodeToolRequest(
+    rawTools: unknown,
+    rawChoice: unknown
+): Pick<vscode.LanguageModelChatRequestOptions, 'tools' | 'toolMode'> {
+    const tools = toVSCodeTools(rawTools);
+    if (rawChoice === 'none') {
+        return { tools: [] };
+    }
+    if (rawChoice === undefined || rawChoice === 'auto') {
+        return {
+            tools,
+            ...(tools.length ? { toolMode: vscode.LanguageModelChatToolMode.Auto } : {})
+        };
+    }
+    if (rawChoice === 'required') {
+        if (!tools.length) {
+            throw new Error('required tool choice needs at least one tool');
+        }
+        return { tools, toolMode: vscode.LanguageModelChatToolMode.Required };
+    }
+    if (rawChoice && typeof rawChoice === 'object' && !Array.isArray(rawChoice)) {
+        const choice = rawChoice as { type?: unknown; function?: { name?: unknown } };
+        const name = typeof choice.function?.name === 'string'
+            ? choice.function.name.trim()
+            : '';
+        if (choice.type !== 'function' || !name) {
+            throw new Error('named tool choice must identify a function');
+        }
+        const selected = tools.filter(tool => tool.name === name);
+        if (selected.length !== 1) {
+            throw new Error(`named tool choice ${name} is not available`);
+        }
+        return { tools: selected, toolMode: vscode.LanguageModelChatToolMode.Required };
+    }
+    throw new Error('tool_choice must be auto, none, required, or a named function');
+}
+
 function streamChunk(model: string, delta: object, finishReason: string | null = null): string {
     return `data: ${JSON.stringify({
         object: 'chat.completion.chunk',
@@ -259,9 +296,11 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
     req.on('data', chunk => { body += chunk; });
 
     req.on('end', async () => {
+        let selectedModelId = '';
+        let tokenSource: vscode.CancellationTokenSource | undefined;
         try {
             const parsed = JSON.parse(body);
-            const { model, messages, stream, tools } = parsed;
+            const { model, messages, stream, tools, tool_choice: toolChoice } = parsed;
 
             if (!messages || !Array.isArray(messages)) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -280,20 +319,22 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
 
             // Prefer 'copilot' vendor, then others
             const selectedModel = models.find(m => m.vendor === 'copilot') || models[0];
+            selectedModelId = selectedModel.id;
             const vscodeMessages = (messages as OpenAIMessage[]).map(toVSCodeMessage);
-            const vscodeTools = toVSCodeTools(tools);
-            const requestOptions: vscode.LanguageModelChatRequestOptions = {
-                tools: vscodeTools
-            };
+            const requestOptions: vscode.LanguageModelChatRequestOptions =
+                toVSCodeToolRequest(tools, toolChoice);
 
             console.log(`Copilot LM Proxy: Using model id=${selectedModel.id} family=${selectedModel.family} vendor=${selectedModel.vendor}`);
             console.log(`Copilot LM Proxy: Sending ${vscodeMessages.length} messages, stream=${stream}`);
 
-            const tokenSource = new vscode.CancellationTokenSource();
+            tokenSource = new vscode.CancellationTokenSource();
 
-            // Cancel LLM request if HTTP client disconnects
-            req.on('close', () => {
-                tokenSource.cancel();
+            // A completed request body also emits close. Cancel only when the
+            // response peer disappears before this handler finishes writing.
+            res.on('close', () => {
+                if (!res.writableEnded) {
+                    tokenSource?.cancel();
+                }
             });
 
             if (stream) {
@@ -337,7 +378,6 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
                 ));
                 res.write('data: [DONE]\n\n');
                 res.end();
-                tokenSource.dispose();
             } else {
                 console.log(`Copilot LM Proxy: Calling sendRequest...`);
                 let response;
@@ -396,12 +436,32 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
                         finish_reason: toolCalls.length ? 'tool_calls' : 'stop'
                     }]
                 }));
-                tokenSource.dispose();
             }
         } catch (error) {
             console.error('Copilot LM Proxy error:', error);
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: String(error) }));
+            if (res.headersSent) {
+                if (!res.writableEnded) {
+                    try {
+                        res.write(`data: ${JSON.stringify({
+                            object: 'error',
+                            model: selectedModelId,
+                            error: {
+                                type: 'upstream_error',
+                                message: 'Language model stream failed'
+                            }
+                        })}\n\n`);
+                        res.write('data: [DONE]\n\n');
+                        res.end();
+                    } catch {
+                        res.destroy();
+                    }
+                }
+            } else {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: String(error) }));
+            }
+        } finally {
+            tokenSource?.dispose();
         }
     });
 }

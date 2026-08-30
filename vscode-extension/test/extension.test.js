@@ -5,6 +5,7 @@ const test = require('node:test');
 const port = 20000 + (process.pid % 20000);
 let observed;
 let sendCount = 0;
+let cancelCount = 0;
 
 class LanguageModelTextPart {
     constructor(value) { this.value = value; }
@@ -27,9 +28,12 @@ class LanguageModelToolResultPart {
 
 const vscode = {
     CancellationTokenSource: class {
-        constructor() { this.token = {}; }
+        constructor() { this.token = { isCancellationRequested: false }; }
         dispose() {}
-        cancel() {}
+        cancel() {
+            cancelCount++;
+            this.token.isCancellationRequested = true;
+        }
     },
     LanguageModelChatMessage: {
         Assistant: content => ({ role: 'assistant', content }),
@@ -38,6 +42,7 @@ const vscode = {
     LanguageModelTextPart,
     LanguageModelToolCallPart,
     LanguageModelToolResultPart,
+    LanguageModelChatToolMode: { Auto: 1, Required: 2 },
     StatusBarAlignment: { Right: 1 },
     ThemeColor: class {},
     commands: { registerCommand: () => ({ dispose() {} }) },
@@ -48,11 +53,18 @@ const vscode = {
             vendor: 'copilot',
             version: 'gpt-5.4',
             maxInputTokens: 100000,
-            sendRequest: async (messages, options) => {
+            sendRequest: async (messages, options, token) => {
                 sendCount++;
                 observed = { messages, options };
+                const failStream = JSON.stringify(messages).includes('Break stream');
                 return {
                     stream: (async function* () {
+                        await new Promise(resolve => setImmediate(resolve));
+                        if (token.isCancellationRequested) { return; }
+                        if (failStream) {
+                            yield new LanguageModelTextPart('partial');
+                            throw new Error('simulated stream failure');
+                        }
                         yield new LanguageModelToolCallPart(
                             'call-new',
                             'edit_file',
@@ -144,9 +156,45 @@ test('streaming response preserves concrete model and tool protocol', async () =
             }
         }]);
         assert.equal(events.at(-1).choices[0].finish_reason, 'tool_calls');
+        for (let turn = 0; turn < 3; turn++) {
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        assert.equal(cancelCount, 0);
         assert.equal(observed.options.tools[0].name, 'edit_file');
+        assert.equal(observed.options.toolMode, vscode.LanguageModelChatToolMode.Auto);
         assert.ok(observed.messages[1].content[0] instanceof LanguageModelToolCallPart);
         assert.ok(observed.messages[2].content[0] instanceof LanguageModelToolResultPart);
+
+        const required = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                model: 'gpt-5.4',
+                tool_choice: 'required',
+                tools: [{
+                    type: 'function',
+                    function: { name: 'edit_file', parameters: { type: 'object' } }
+                }],
+                messages: [{ role: 'user', content: 'Fix it.' }]
+            })
+        });
+        assert.equal(required.status, 200);
+        assert.equal(observed.options.toolMode, vscode.LanguageModelChatToolMode.Required);
+
+        const broken = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                model: 'gpt-5.4',
+                stream: true,
+                messages: [{ role: 'user', content: 'Break stream.' }]
+            }),
+            signal: AbortSignal.timeout(1000)
+        });
+        assert.equal(broken.status, 200);
+        const brokenBody = await broken.text();
+        assert.match(brokenBody, /"type":"upstream_error"/);
+        assert.match(brokenBody, /data: \[DONE\]/);
 
         const malformed = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
             method: 'POST',
@@ -164,7 +212,7 @@ test('streaming response preserves concrete model and tool protocol', async () =
             })
         });
         assert.equal(malformed.status, 500);
-        assert.equal(sendCount, 1);
+        assert.equal(sendCount, 3);
     } finally {
         extension.deactivate();
     }
