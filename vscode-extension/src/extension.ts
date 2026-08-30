@@ -138,7 +138,9 @@ type OpenAIMessage = {
     tool_call_id?: string;
     tool_calls?: Array<{
         id?: string;
+        type?: string;
         function?: { name?: string; arguments?: string };
+        custom?: { name?: string; input?: unknown };
     }>;
 };
 
@@ -189,14 +191,30 @@ function toVSCodeMessage(message: OpenAIMessage): vscode.LanguageModelChatMessag
         }
         for (const call of message.tool_calls ?? []) {
             const callId = String(call.id ?? '').trim();
-            const name = String(call.function?.name ?? '').trim();
-            if (callId && name) {
+            if (!callId) {
+                throw new Error('assistant tool call id is required');
+            }
+            if (call.type === 'custom' || call.custom !== undefined) {
+                const name = String(call.custom?.name ?? '').trim();
+                if (!name || typeof call.custom?.input !== 'string') {
+                    throw new Error('custom tool call must have a name and string input');
+                }
                 parts.push(new vscode.LanguageModelToolCallPart(
                     callId,
                     name,
-                    toolInput(call.function?.arguments)
+                    { input: call.custom.input }
                 ));
+                continue;
             }
+            const name = String(call.function?.name ?? '').trim();
+            if (!name || (call.type !== undefined && call.type !== 'function')) {
+                throw new Error('assistant tool call must be a named function or custom tool');
+            }
+            parts.push(new vscode.LanguageModelToolCallPart(
+                callId,
+                name,
+                toolInput(call.function?.arguments)
+            ));
         }
         return vscode.LanguageModelChatMessage.Assistant(parts.length ? parts : text);
     }

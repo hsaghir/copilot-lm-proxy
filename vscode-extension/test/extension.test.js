@@ -134,6 +134,19 @@ test('streaming response preserves concrete model and tool protocol', async () =
                         }]
                     },
                     { role: 'tool', tool_call_id: 'call-old', content: 'VALUE = 1' },
+                    {
+                        role: 'assistant',
+                        content: null,
+                        tool_calls: [{
+                            id: 'call-custom',
+                            type: 'custom',
+                            custom: {
+                                name: 'apply_patch',
+                                input: '*** Begin Patch\n*** End Patch'
+                            }
+                        }]
+                    },
+                    { role: 'tool', tool_call_id: 'call-custom', content: 'Modified app.py' },
                     { role: 'user', content: 'Fix it.' }
                 ]
             })
@@ -164,6 +177,12 @@ test('streaming response preserves concrete model and tool protocol', async () =
         assert.equal(observed.options.toolMode, vscode.LanguageModelChatToolMode.Auto);
         assert.ok(observed.messages[1].content[0] instanceof LanguageModelToolCallPart);
         assert.ok(observed.messages[2].content[0] instanceof LanguageModelToolResultPart);
+        assert.ok(observed.messages[3].content[0] instanceof LanguageModelToolCallPart);
+        assert.equal(observed.messages[3].content[0].name, 'apply_patch');
+        assert.deepEqual(observed.messages[3].content[0].input, {
+            input: '*** Begin Patch\n*** End Patch'
+        });
+        assert.ok(observed.messages[4].content[0] instanceof LanguageModelToolResultPart);
 
         const required = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
             method: 'POST',
