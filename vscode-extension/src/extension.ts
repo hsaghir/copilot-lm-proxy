@@ -181,7 +181,10 @@ function toolInput(argumentsText: string | undefined): object {
     }
 }
 
-function toVSCodeMessage(message: OpenAIMessage): vscode.LanguageModelChatMessage {
+function toVSCodeMessage(
+    message: OpenAIMessage,
+    customCalls: Map<string, string>
+): vscode.LanguageModelChatMessage {
     const text = messageText(message.content);
     if (message.role === 'assistant') {
         const parts: Array<vscode.LanguageModelTextPart | vscode.LanguageModelToolCallPart> = [];
@@ -198,10 +201,9 @@ function toVSCodeMessage(message: OpenAIMessage): vscode.LanguageModelChatMessag
                 if (!name || typeof call.custom?.input !== 'string') {
                     throw new Error('custom tool call must have a name and string input');
                 }
-                parts.push(new vscode.LanguageModelToolCallPart(
-                    callId,
-                    name,
-                    { input: call.custom.input }
+                customCalls.set(callId, name);
+                parts.push(new vscode.LanguageModelTextPart(
+                    `[Custom tool call: ${name}]\n${call.custom.input}`
                 ));
                 continue;
             }
@@ -220,6 +222,12 @@ function toVSCodeMessage(message: OpenAIMessage): vscode.LanguageModelChatMessag
     if (message.role === 'tool') {
         const callId = String(message.tool_call_id ?? '').trim();
         if (callId) {
+            const customName = customCalls.get(callId);
+            if (customName) {
+                return vscode.LanguageModelChatMessage.User(
+                    `[Custom tool result: ${customName}]\n${text}`
+                );
+            }
             return vscode.LanguageModelChatMessage.User([
                 new vscode.LanguageModelToolResultPart(
                     callId,
@@ -337,7 +345,10 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
             // Prefer 'copilot' vendor, then others
             const selectedModel = models.find(m => m.vendor === 'copilot') || models[0];
             selectedModelId = selectedModel.id;
-            const vscodeMessages = (messages as OpenAIMessage[]).map(toVSCodeMessage);
+            const customCalls = new Map<string, string>();
+            const vscodeMessages = (messages as OpenAIMessage[]).map(
+                message => toVSCodeMessage(message, customCalls)
+            );
             const requestOptions: vscode.LanguageModelChatRequestOptions =
                 toVSCodeToolRequest(tools, toolChoice);
 

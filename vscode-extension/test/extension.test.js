@@ -183,12 +183,15 @@ test('streaming response preserves concrete model and tool protocol', async () =
         assert.equal(observed.options.toolMode, vscode.LanguageModelChatToolMode.Auto);
         assert.ok(observed.messages[1].content[0] instanceof LanguageModelToolCallPart);
         assert.ok(observed.messages[2].content[0] instanceof LanguageModelToolResultPart);
-        assert.ok(observed.messages[3].content[0] instanceof LanguageModelToolCallPart);
-        assert.equal(observed.messages[3].content[0].name, 'apply_patch');
-        assert.deepEqual(observed.messages[3].content[0].input, {
-            input: '*** Begin Patch\n*** End Patch'
-        });
-        assert.ok(observed.messages[4].content[0] instanceof LanguageModelToolResultPart);
+        assert.ok(observed.messages[3].content[0] instanceof LanguageModelTextPart);
+        assert.equal(
+            observed.messages[3].content[0].value,
+            '[Custom tool call: apply_patch]\n*** Begin Patch\n*** End Patch'
+        );
+        assert.equal(
+            observed.messages[4].content,
+            '[Custom tool result: apply_patch]\nModified app.py'
+        );
 
         const required = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
             method: 'POST',
