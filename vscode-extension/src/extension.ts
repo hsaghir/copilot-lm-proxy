@@ -75,7 +75,7 @@ async function handleDebug(req: http.IncomingMessage, res: http.ServerResponse) 
             const { model } = body ? JSON.parse(body) : {};
             const selector: vscode.LanguageModelChatSelector = model ? { id: model } : {};
             const models = await vscode.lm.selectChatModels(selector);
-            
+
             if (models.length === 0) {
                 res.writeHead(404, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: 'No models found. Is Copilot signed in?' }));
@@ -84,11 +84,11 @@ async function handleDebug(req: http.IncomingMessage, res: http.ServerResponse) 
 
             const msg = vscode.LanguageModelChatMessage.User('Say "test" and nothing else.');
             console.log('Copilot LM Proxy Debug: Attempting sendRequest with model:', models[0]?.id);
-            
+
             const response = await models[0].sendRequest([msg], {});
             console.log('Copilot LM Proxy Debug: sendRequest returned:', typeof response);
             console.log('Copilot LM Proxy Debug: response keys:', Object.keys(response));
-            
+
             let text = '';
             let chunks = 0;
             for await (const part of response.stream) {
@@ -100,7 +100,7 @@ async function handleDebug(req: http.IncomingMessage, res: http.ServerResponse) 
                     console.log(`Copilot LM Proxy Debug: non-text part:`, typeof part, JSON.stringify(part));
                 }
             }
-            
+
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ model: models[0].id, chunks, text, responseKeys: Object.keys(response) }));
         } catch (error: any) {
