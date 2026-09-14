@@ -19,9 +19,11 @@ from .client import (
     async_chat,
     async_is_running,
     async_list_models,
+    async_responses,
     chat,
     is_running,
     list_models,
+    responses,
 )
 
 __all__ = [
@@ -35,8 +37,10 @@ __all__ = [
     "async_chat",
     "async_is_running",
     "async_list_models",
+    "async_responses",
     "chat",
     "is_running",
     "list_models",
+    "responses",
 ]
 __version__ = "0.3.0"

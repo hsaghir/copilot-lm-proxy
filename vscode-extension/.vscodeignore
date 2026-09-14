@@ -7,4 +7,7 @@ tsconfig.json
 **/*.map
 **/*.vsix
 node_modules/**
+!node_modules/
+!node_modules/ws/
+!node_modules/ws/**
 package-lock.json

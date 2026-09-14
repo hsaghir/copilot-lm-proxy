@@ -37,7 +37,7 @@ class TestIntegration:
         assert "4" in result
 
     def test_ask_with_model(self, client: CopilotClient) -> None:
-        result = client.ask("Say 'hello' and nothing else.", model="gpt-4o")
+        result = client.ask("Say 'hello' and nothing else.", model="gpt-4o-mini")
         assert "hello" in result.lower()
 
     def test_chat_multi_turn(self, client: CopilotClient) -> None:

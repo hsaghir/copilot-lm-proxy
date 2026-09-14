@@ -20,9 +20,9 @@ from copilot_proxy import (
     async_chat,
     async_is_running,
     async_list_models,
+    async_responses,
 )
 from copilot_proxy.client import _get_async_client
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -256,6 +256,26 @@ class TestAsyncChatStreaming:
                 pass
 
 
+class TestAsyncResponses:
+    async def test_responses_returns_raw_response(
+        self, async_client: AsyncCopilotClient
+    ) -> None:
+        result = await async_client.responses(
+            "Hello async Responses", previous_response_id="resp-previous"
+        )
+        assert isinstance(result, dict)
+        assert result["object"] == "response"
+        assert result["previous_response_id"] == "resp-previous"
+
+    async def test_responses_stream_yields_events(
+        self, async_client: AsyncCopilotClient
+    ) -> None:
+        events = []
+        async for event in await async_client.responses("Stream async", stream=True):
+            events.append(event)
+        assert events[-1]["type"] == "response.completed"
+
+
 # ---------------------------------------------------------------------------
 # Tests: module-level async convenience functions
 # ---------------------------------------------------------------------------
@@ -298,6 +318,13 @@ class TestAsyncModuleFunctions:
         assert isinstance(models, list)
         assert len(models) == 2
 
+    async def test_async_responses(self, mock_server: str) -> None:
+        patched = AsyncCopilotClient(base_url=mock_server, timeout=10)
+        with patch("copilot_proxy.client._default_async_client", patched):
+            result = await async_responses("Module async Responses")
+        assert isinstance(result, dict)
+        assert result["object"] == "response"
+
     async def test_async_list_models_fields(self, mock_server: str) -> None:
         patched = AsyncCopilotClient(base_url=mock_server, timeout=10)
         with patch("copilot_proxy.client._default_async_client", patched):
@@ -333,6 +360,9 @@ class TestExports:
 
     def test_async_is_running_in_all(self) -> None:
         assert "async_is_running" in copilot_proxy.__all__
+
+    def test_async_responses_in_all(self) -> None:
+        assert "async_responses" in copilot_proxy.__all__
 
     def test_version_is_0_3_0(self) -> None:
         assert copilot_proxy.__version__ == "0.3.0"

@@ -179,6 +179,49 @@ curl http://127.0.0.1:19823/v1/chat/completions \
   -d '{"model": "gpt-4.1", "messages": [{"role": "user", "content": "Hello!"}]}'
 ```
 
+### Responses API
+
+The extension also supports OpenAI Responses requests at `/responses` and
+`/v1/responses`, including `previous_response_id` continuations and streamed
+Responses events. WebSocket clients can use the corresponding
+`ws://127.0.0.1:19823/responses` or `ws://127.0.0.1:19823/v1/responses` path;
+each WebSocket message is a JSON Responses request and the proxy returns JSON
+Responses events before closing the connection.
+
+```bash
+curl http://127.0.0.1:19823/v1/responses \
+    -H "Content-Type: application/json" \
+    -d '{"model":"gpt-4.1","input":"Hello!"}'
+```
+
+Continuation IDs are held in the extension process memory for 30 minutes, up
+to 128 recent responses. Reloading VS Code or restarting the extension expires
+all continuation IDs.
+
+Responses created by the proxy can also be retrieved, deleted, or inspected
+while they remain in memory:
+
+```text
+GET    /v1/responses/{id}
+DELETE /v1/responses/{id}
+GET    /v1/responses/{id}/input_items
+POST   /v1/responses/{id}/cancel
+```
+
+Chat and Responses requests forward generation and structured-output hints
+through VS Code's provider-specific `modelOptions`. Text, image, file, and
+audio input parts are translated to VS Code data parts; inline data and fetched
+content are limited to 10 MiB per part.
+
+The Python client exposes the raw Responses API as `responses()` and
+`async_responses()`. Non-streaming calls return the response object; streaming
+calls yield raw lifecycle, text, tool, and data events.
+
+Provider support remains model-dependent. The proxy cannot manufacture backend
+usage, logprob, native reasoning, or other metadata that VS Code's public
+language-model API does not return. `modelOptions` are therefore best-effort
+provider hints, not a guarantee that every backend control is honored.
+
 ## Available Models
 
 With a GitHub Copilot subscription you get access to many models. Run `list_models()` or `curl http://127.0.0.1:19823/v1/models` to see all. Common ones:

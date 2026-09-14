@@ -14,6 +14,7 @@ from copilot_proxy import (
     ask,
     chat,
     list_models,
+    responses,
 )
 
 
@@ -86,6 +87,26 @@ class TestCopilotClient:
         full = "".join(result)
         assert len(full) > 0
 
+    def test_responses_returns_raw_response(self, client: CopilotClient) -> None:
+        result = client.responses(
+            "Hello Responses",
+            model="gpt-4.1",
+            previous_response_id="resp-previous",
+            temperature=0.2,
+        )
+        assert isinstance(result, dict)
+        assert result["object"] == "response"
+        assert result["previous_response_id"] == "resp-previous"
+
+    def test_responses_stream_yields_events(self, client: CopilotClient) -> None:
+        result = client.responses("Stream Responses", stream=True)
+        events = list(result)
+        assert [event["type"] for event in events] == [
+            "response.created",
+            "response.output_text.delta",
+            "response.completed",
+        ]
+
     def test_model_not_found(self, client: CopilotClient) -> None:
         with pytest.raises(ModelNotFoundError):
             client.ask("Hello", model="nonexistent-model")
@@ -145,6 +166,12 @@ class TestModuleFunctions:
             models = list_models()
             assert isinstance(models, list)
             assert len(models) == 2
+
+    def test_responses_function(self, mock_server: str) -> None:
+        with patch("copilot_proxy.client._default_client", CopilotClient(mock_server, timeout=10)):
+            result = responses("Module Responses")
+        assert isinstance(result, dict)
+        assert result["object"] == "response"
 
 
 # ---------------------------------------------------------------------------

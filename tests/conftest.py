@@ -5,18 +5,29 @@ from __future__ import annotations
 import http.server
 import json
 import threading
-from typing import Generator
+from collections.abc import Generator
 
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Mock proxy server: shared by test_client.py and test_async_client.py
 # ---------------------------------------------------------------------------
 
 MOCK_MODELS = [
-    {"id": "gpt-4.1", "family": "gpt-4.1", "vendor": "copilot", "version": "gpt-4.1-2025-04-14", "maxInputTokens": 111424},
-    {"id": "claude-sonnet-4", "family": "claude-sonnet-4", "vendor": "copilot", "version": "claude-sonnet-4", "maxInputTokens": 127805},
+    {
+        "id": "gpt-4.1",
+        "family": "gpt-4.1",
+        "vendor": "copilot",
+        "version": "gpt-4.1-2025-04-14",
+        "maxInputTokens": 111424,
+    },
+    {
+        "id": "claude-sonnet-4",
+        "family": "claude-sonnet-4",
+        "vendor": "copilot",
+        "version": "claude-sonnet-4",
+        "maxInputTokens": 127805,
+    },
 ]
 
 
@@ -50,6 +61,43 @@ class MockProxyHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if self.path == "/v1/models":
             self._send_json({"object": "list", "data": MOCK_MODELS, "models": MOCK_MODELS})
+
+        elif self.path == "/v1/responses":
+            data = self._read_body()
+            stream = data.get("stream", False)
+            prompt = data.get("input", "")
+            reply = f"Mock response to: {prompt}"
+            response = {
+                "id": "resp-mock",
+                "object": "response",
+                "status": "completed",
+                "model": data.get("model", "gpt-4.1"),
+                "previous_response_id": data.get("previous_response_id"),
+                "output": [{
+                    "id": "msg-mock",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": reply}],
+                }],
+            }
+            if stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                events = [
+                    {"type": "response.created", "response": response},
+                    {"type": "response.output_text.delta", "delta": reply},
+                    {"type": "response.completed", "response": response},
+                ]
+                for event in events:
+                    self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            else:
+                self._send_json(response)
 
         elif self.path == "/v1/chat/completions":
             data = self._read_body()

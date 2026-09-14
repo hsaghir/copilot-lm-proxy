@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added HTTP and WebSocket OpenAI Responses endpoints at `/responses` and
+  `/v1/responses`, including in-memory `previous_response_id` continuations and
+  streamed text and function-call events.
+- Added best-effort provider `modelOptions`, multimodal data-part translation,
+	local Responses retrieval/deletion/input-item/cancellation routes, and sync/
+	async Python Responses clients.
+- Bounded HTTP request bodies and configured header, body, and keep-alive
+	timeouts so incomplete or oversized uploads cannot hold shared proxy sockets
+	indefinitely.
 - Streaming Chat Completions chunks now report the concrete VS Code language-model ID
 	selected for the request. OpenAI function definitions, prior tool calls/results, and
 	streamed/non-streamed tool-call responses are translated through the VS Code Language

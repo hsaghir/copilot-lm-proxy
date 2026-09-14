@@ -8,12 +8,30 @@ import os
 import threading
 import urllib.error
 import urllib.request
-from typing import TYPE_CHECKING, Iterator
+from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 DEFAULT_URL = os.environ.get("COPILOT_PROXY_URL", "http://127.0.0.1:19823")
+
+
+def _content_text(content: object) -> str:
+    """Extract textual content while ignoring non-text multimodal parts."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return "" if content is None else str(content)
+    parts: list[str] = []
+    for part in content:
+        if isinstance(part, str):
+            parts.append(part)
+        elif isinstance(part, dict):
+            text = part.get("text")
+            if isinstance(text, str):
+                parts.append(text)
+    return "".join(parts)
 
 
 class CopilotProxyError(Exception):
@@ -127,7 +145,47 @@ class CopilotClient:
             return self._stream_response(payload)
 
         result = self._request("/v1/chat/completions", data=payload)
-        return result["choices"][0]["message"]["content"]
+        return _content_text(result["choices"][0]["message"].get("content"))
+
+    def responses(
+        self,
+        input: str | list[dict],
+        model: str | None = None,
+        stream: bool = False,
+        **options: object,
+    ) -> dict | Iterator[dict]:
+        """Send an OpenAI Responses request.
+
+        Extra keyword arguments are passed through unchanged, including
+        ``previous_response_id``, ``instructions``, ``tools``, generation
+        controls, and ``store``.
+        """
+        payload: dict[str, object] = {"input": input, "stream": stream, **options}
+        if model:
+            payload["model"] = model
+        if stream:
+            return self._stream_responses(payload)
+        return self._request("/v1/responses", data=payload)
+
+    def _stream_responses(self, payload: dict[str, object]) -> Iterator[dict]:
+        """Yield raw Responses SSE events without discarding event types."""
+        url = f"{self.base_url}/v1/responses"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                for line in resp:
+                    line = line.decode().strip()
+                    if line.startswith("data: ") and line != "data: [DONE]":
+                        yield json.loads(line[6:])
+        except urllib.error.URLError as e:
+            raise ProxyConnectionError(
+                f"Cannot connect to Copilot Proxy at {self.base_url}. "
+                "Is the VS Code extension running?"
+            ) from e
 
     def _stream_response(self, payload: dict) -> Iterator[str]:
         """Stream response chunks via Server-Sent Events."""
@@ -146,7 +204,7 @@ class CopilotClient:
                         if "choices" in data and data["choices"]:
                             delta = data["choices"][0].get("delta", {})
                             if "content" in delta:
-                                yield delta["content"]
+                                yield _content_text(delta["content"])
         except urllib.error.URLError as e:
             raise ProxyConnectionError(
                 f"Cannot connect to Copilot Proxy at {self.base_url}. "
@@ -242,7 +300,75 @@ class AsyncCopilotClient:
             return self._async_stream_response(payload)
 
         result = await self._request("/v1/chat/completions", data=payload)
-        return result["choices"][0]["message"]["content"]
+        return _content_text(result["choices"][0]["message"].get("content"))
+
+    async def responses(
+        self,
+        input: str | list[dict],
+        model: str | None = None,
+        stream: bool = False,
+        **options: object,
+    ) -> dict | AsyncIterator[dict]:
+        """Send an async OpenAI Responses request."""
+        payload: dict[str, object] = {"input": input, "stream": stream, **options}
+        if model:
+            payload["model"] = model
+        if stream:
+            return self._async_response_stream(payload)
+        return await self._request("/v1/responses", data=payload)
+
+    async def _async_response_stream(
+        self, payload: dict[str, object]
+    ) -> AsyncIterator[dict]:
+        """Yield raw Responses SSE events without blocking the event loop."""
+        queue: asyncio.Queue[dict | BaseException | None] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        stop_event = threading.Event()
+
+        def _read_sse() -> None:
+            url = f"{self.base_url}/v1/responses"
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+            )
+
+            def _put(item: dict | BaseException | None) -> None:
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, item)
+                except RuntimeError:
+                    pass
+
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    for line in resp:
+                        if stop_event.is_set():
+                            return
+                        line = line.decode().strip()
+                        if line.startswith("data: ") and line != "data: [DONE]":
+                            _put(json.loads(line[6:]))
+            except urllib.error.URLError as e:
+                exc = ProxyConnectionError(
+                    f"Cannot connect to Copilot Proxy at {self.base_url}. "
+                    "Is the VS Code extension running?"
+                )
+                exc.__cause__ = e
+                _put(exc)
+            finally:
+                _put(None)
+
+        thread = threading.Thread(target=_read_sse, daemon=True)
+        thread.start()
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+        finally:
+            stop_event.set()
 
     async def _async_stream_response(self, payload: dict) -> AsyncIterator[str]:
         """Async generator that streams SSE chunks without blocking the event loop.
@@ -279,7 +405,7 @@ class AsyncCopilotClient:
                             if "choices" in data and data["choices"]:
                                 delta = data["choices"][0].get("delta", {})
                                 if "content" in delta:
-                                    _put(delta["content"])
+                                    _put(_content_text(delta["content"]))
             except urllib.error.URLError as e:
                 exc = ProxyConnectionError(
                     f"Cannot connect to Copilot Proxy at {self.base_url}. "
@@ -344,6 +470,16 @@ def chat(
     return _get_client().chat(messages, model=model, stream=stream)
 
 
+def responses(
+    input: str | list[dict],
+    model: str | None = None,
+    stream: bool = False,
+    **options: object,
+) -> dict | Iterator[dict]:
+    """Send an OpenAI Responses request through the proxy."""
+    return _get_client().responses(input, model=model, stream=stream, **options)
+
+
 def ask(prompt: str, model: str | None = None) -> str:
     """Simple helper to ask a single question."""
     return _get_client().ask(prompt, model=model)
@@ -381,6 +517,18 @@ async def async_chat(
 ) -> str | AsyncIterator[str]:
     """Send async chat completion request to Copilot via proxy."""
     return await _get_async_client().chat(messages, model=model, stream=stream)
+
+
+async def async_responses(
+    input: str | list[dict],
+    model: str | None = None,
+    stream: bool = False,
+    **options: object,
+) -> dict | AsyncIterator[dict]:
+    """Send an async OpenAI Responses request through the proxy."""
+    return await _get_async_client().responses(
+        input, model=model, stream=stream, **options
+    )
 
 
 async def async_ask(prompt: str, model: str | None = None) -> str:

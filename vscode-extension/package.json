@@ -28,6 +28,10 @@
             {
                 "command": "copilot-lm-proxy.stop",
                 "title": "Copilot LM Proxy: Stop Server"
+            },
+            {
+                "command": "copilot-lm-proxy.showSurface",
+                "title": "Copilot LM Proxy: Show Proxy Surface"
             }
         ],
         "configuration": {
@@ -47,9 +51,13 @@
         "test": "npm run compile && node --test test/*.test.js",
         "watch": "tsc -watch -p ./"
     },
+    "dependencies": {
+        "ws": "^8.18.3"
+    },
     "devDependencies": {
         "@types/node": "^20.0.0",
         "@types/vscode": "^1.90.0",
+        "@types/ws": "^8.18.1",
         "typescript": "^5.0.0"
     }
 }
