@@ -1517,7 +1517,7 @@ async function handleChatCompletion(req: http.IncomingMessage, res: http.ServerR
                     }
                 } catch (iterErr: any) {
                     console.error(`Copilot LM Proxy: stream iteration error after ${chunkCount} chunks:`, iterErr);
-                    // Still return what we got
+                    throw new Error('Language model stream failed');
                 }
                 console.log(`Copilot LM Proxy: Non-stream finished with ${chunkCount} chunks, response length=${fullResponse.length}`);
 

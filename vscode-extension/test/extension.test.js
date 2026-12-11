@@ -85,7 +85,11 @@ const vscode = {
                         await new Promise(resolve => setImmediate(resolve));
                         if (token.isCancellationRequested) { return; }
                         if (failStream) {
-                            yield new LanguageModelTextPart('partial');
+                            if (serializedMessages.includes('after a tool call')) {
+                                yield new LanguageModelToolCallPart('failed-call', 'edit_file', { path: 'app.py' });
+                            } else if (!serializedMessages.includes('before any part')) {
+                                yield new LanguageModelTextPart('partial');
+                            }
                             throw new Error('simulated stream failure');
                         }
                         if (JSON.stringify(messages).includes('Responses')) {
@@ -324,6 +328,31 @@ test('streaming response preserves concrete model and tool protocol', async () =
         });
         assert.equal(malformed.status, 500);
         assert.equal(sendCount, 3);
+    } finally {
+        extension.deactivate();
+    }
+});
+
+test('non-streaming provider failures never return partial success', async context => {
+    extension.activate({ subscriptions: [] });
+    try {
+        await waitForServer();
+        for (const prompt of ['Break stream before any part.', 'Break stream.', 'Break stream after a tool call.']) {
+            await context.test(prompt, async () => {
+                const response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        model: 'gpt-5.4',
+                        stream: false,
+                        messages: [{ role: 'user', content: prompt }]
+                    }),
+                    signal: AbortSignal.timeout(1000)
+                });
+                assert.equal(response.status, 500);
+                assert.deepEqual(await response.json(), { error: 'Error: Language model stream failed' });
+            });
+        }
     } finally {
         extension.deactivate();
     }
